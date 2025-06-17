@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>websocket demo</title>
+  <style>
+    body {
+      margin: 0;
+      background-color: #000;
+    }
+
+    .ct {
+      position: relative;
+    }
+
+    img {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      bottom: 0;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="ct">
+    <!-- <video loop autoplay muted id="videoInput" width="960" height="540" controls></video> -->
+    <video src="./test.mov" loop autoplay muted id="videoInput" width="960" height="540">
+    </video>
+  </div>
+  <img id="img" src="" alt="" srcset="">
+  <script src="./canvas.js"></script>
+  <script src="./main.js"></script>
+</body>
+
+</html>
