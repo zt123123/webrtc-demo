@@ -1,17 +1,29 @@
 const ws = new WebSocket("ws://127.0.0.1:8099/reid");
 const video = document.getElementById("videoInput");
-const inputW = 640;
-const inputH = 320;
+const inputW = 960;
+const inputH = 540;
 let drawBox;
 
 function startDraw() {
   setInterval(() => {
     if (!drawBox) return;
+    // const canvas = new OffscreenCanvas(inputW, inputH);
     const canvas = document.createElement("canvas");
     canvas.width = inputW;
     canvas.height = inputH;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(video, 0, 0, inputW, inputH);
+    // const bitmapOne = canvas.transferToImageBitmap();
+    // canvas.convertToBlob().then(blob => {
+    //   const url = URL.createObjectURL(blob);
+    //   document.querySelector("#img").src = url;
+    // });
+    // console.log("bitmapOne:", bitmapOne);
+    // const one = document.getElementById("one").getContext("bitmaprenderer");
+
+    // one.transferFromImageBitmap(bitmapOne);
+    // console.log("canvas:", canvas);
+
     const frameData = canvas.toDataURL("image/jpeg", 0.3);
     // console.log(frameData);
 
@@ -95,5 +107,5 @@ ws.addEventListener("message", (event) => {
   const img = document.querySelector("#img");
   img.style.width = offsetWidth + "px";
   img.style.height = offsetHeight + "px";
-  img.src = drawBox.canvas.toDataURL();
+  img.src = drawBox.canvas.toDataURL('image/png', 0.1);
 });

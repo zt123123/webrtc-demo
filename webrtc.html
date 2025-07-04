@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Document</title>
+</head>
+
+<body>
+
+  <video width="300" autoplay muted height="300" autoplay controls>
+
+  </video>
+  <!-- <script src="https://cdn.jsdelivr.net/npm/mediasoup-client@3.12.0/lib/index.min.js"></script> -->
+  <script src="mediasoup-client.bundle.js"></script>
+  <script>
+    const serverIp = "http://172.24.40.184:4443"
+    // const serverIp = "http://192.168.1.113:4443"
+    // const roomId = "cctest"
+    const roomId = "abc"
+    const broadcasterId = "GZ_001"
+    // const remotePeerId = "abcdef"
+    const remotePeerId = "abcdef"
+
+    const stream = new MediaStream();
+    const video = document.querySelector('video');
+    video.srcObject = stream;
+
+    async function post(url, data = {}) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(data),
+      })
+      return await response.json();
+    }
+
+    async function deleteBroadcaster() {
+      await fetch(`${serverIp}/rooms/${roomId}/broadcasters/${broadcasterId}`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      })
+    }
+
+    async function main() {
+      await deleteBroadcaster()
+      const device = new mediasoupClient.Device();
+
+      //rtc cap
+      const response1 = await fetch(`${serverIp}/rooms/${roomId}`);
+      const rtpCap = await response1.json();
+      await device.load({ routerRtpCapabilities: rtpCap });
+      console.log('load ok')
+
+      // create broadcaster
+      const r1 = await post(`${serverIp}/rooms/${roomId}/broadcasters`, {
+        "id": broadcasterId,
+        "displayName": "GuanZhong",
+        "device": { "name": "GZ" }
+      })
+
+      console.log(r1)
+
+      // transport
+      const r2 = await post(`${serverIp}/rooms/${roomId}/broadcasters/${broadcasterId}/transports`, {
+        "type": "webrtc"
+      })
+      console.log(r2);
+
+      const {
+        id: transportId,
+        iceParameters,
+        iceCandidates,
+        dtlsParameters,
+        sctpParameters,
+      } = r2;
+
+      const recvTransport = device.createRecvTransport({
+        id: transportId,
+        iceParameters,
+        iceCandidates,
+        dtlsParameters: {
+          ...dtlsParameters,
+          role: 'auto',
+        },
+      })
+
+      recvTransport.on(
+        'connect',
+        async (
+          { iceParameters, dtlsParameters },
+          callback,
+          errback // eslint-disable-line no-shadow
+        ) => {
+          console.log('connect')
+          const r2 = await post(`${serverIp}/rooms/${roomId}/broadcasters/${broadcasterId}/transports/${transportId}/connect`, {
+            dtlsParameters
+          })
+          callback()
+        }
+      );
+
+      const r3 = await post(`${serverIp}/rooms/${roomId}/broadcasters/${broadcasterId}/transports/${transportId}/consume?peerId=${remotePeerId}`)
+      console.log("r3:", r3);
+
+      for (let consumerData of r3) {
+        console.log(consumerData);
+        const consumer = await recvTransport.consume({
+          id: consumerData.id,
+          producerId: consumerData.producerId,
+          kind: consumerData.kind,
+          rtpParameters: consumerData.rtpParameters,
+        });
+        stream.addTrack(consumer.track);
+      }
+    }
+    main();
+  </script>
+</body>
+
+</html>

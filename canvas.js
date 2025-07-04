@@ -86,6 +86,7 @@ class DrawBox {
     canvas.height = canvasHeight * dpr;
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    // this.ctx = canvas.transferControlToOffscreen().getContext('2d');
     this.ctx.scale(dpr, dpr);
     if (this.debug) {
       document.body.appendChild(canvas);
