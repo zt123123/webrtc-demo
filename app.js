@@ -545,7 +545,7 @@ function initBeautyProcessor() {
 /**
  * 切换美颜状态
  */
-function toggleBeauty() {
+window.toggleBeauty = function toggleBeauty() {
   beautyEnabled = !beautyEnabled;
 
   if (beautyEnabled) {
@@ -645,7 +645,7 @@ function toggleBeauty() {
 /**
  * 更新美颜参数
  */
-function updateBeautyParameters() {
+window.updateBeautyParameters = function updateBeautyParameters() {
   if (!beautyProcessor) return;
 
   const params = {
@@ -661,7 +661,7 @@ function updateBeautyParameters() {
 /**
  * 重置美颜参数
  */
-function resetBeautyParameters() {
+window.resetBeautyParameters = function resetBeautyParameters() {
   smoothnessSlider.value = 30;
   brightnessSlider.value = 20;
   contrastSlider.value = 100;
@@ -785,7 +785,7 @@ async function handleSignalingMessage(message) {
  * 发起通话函数
  * 流程：获取媒体流 → 创建PeerConnection → 生成offer → 发送信令
  */
-async function startCall() {
+window.startCall = async function startCall() {
   try {
     // 状态检查：只有空闲状态才能发起通话
     if (callState !== "idle") {
@@ -1033,7 +1033,7 @@ async function handleIceCandidate(candidate) {
   }
 }
 
-function hangup() {
+window.hangup = function hangup() {
   // 清理超时定时器
   clearCallTimeout();
 
@@ -1094,7 +1094,7 @@ function handleIncomingCall(offer) {
  * 接听电话函数
  * 流程：获取媒体流 → 创建PeerConnection → 设置远程描述 → 创建answer → 发送信令
  */
-async function acceptCall() {
+window.acceptCall = async function acceptCall() {
   try {
     // 隐藏来电弹窗
     incomingCall.style.display = "none";
@@ -1199,7 +1199,7 @@ async function acceptCall() {
 /**
  * 拒绝电话函数
  */
-function rejectCall() {
+window.rejectCall = function rejectCall() {
   // 隐藏来电弹窗并重置状态
   incomingCall.style.display = "none";
   callState = "idle";
@@ -1284,7 +1284,7 @@ function handleCallEnded() {
 }
 
 // 修改挂断函数以发送通知
-function hangupWithNotify() {
+window.hangupWithNotify = function hangupWithNotify() {
   socket.send(
     JSON.stringify({
       type: "call-ended",
@@ -1293,52 +1293,6 @@ function hangupWithNotify() {
 
   hangup();
 }
-
-// ==================== 事件监听器注册 ====================
-callBtn.addEventListener("click", startCall); // 发起通话按钮
-hangupBtn.addEventListener("click", hangupWithNotify); // 挂断按钮
-acceptBtn.addEventListener("click", acceptCall); // 接听按钮
-rejectBtn.addEventListener("click", rejectCall); // 拒绝按钮
-
-// 美颜相关事件监听
-beautyToggle.addEventListener("click", toggleBeauty); // 美颜开关按钮
-beautySettings.addEventListener("click", () => {
-  // 美颜设置按钮
-  beautyPanel.style.display = "flex";
-});
-beautyClose.addEventListener("click", () => {
-  // 关闭设置面板
-  beautyPanel.style.display = "none";
-});
-beautyReset.addEventListener("click", resetBeautyParameters); // 重置按钮
-
-// 美颜参数滑块事件监听
-[smoothnessSlider, brightnessSlider, contrastSlider].forEach(
-  (slider, index) => {
-    slider.addEventListener("input", (e) => {
-      // 更新显示值
-      const valueSpan = slider.parentElement.querySelector(".slider-value");
-      let displayValue = e.target.value;
-
-      // 对比度特殊处理
-      if (index === 2) {
-        displayValue = e.target.value;
-      }
-
-      valueSpan.textContent = displayValue + "%";
-
-      // 更新美颜参数
-      updateBeautyParameters();
-    });
-  }
-);
-
-// 点击面板背景关闭设置
-beautyPanel.addEventListener("click", (e) => {
-  if (e.target === beautyPanel) {
-    beautyPanel.style.display = "none";
-  }
-});
 
 // ==================== 自动初始化 ====================
 // 页面加载时自动连接信令服务器，无需用户手动操作
@@ -1375,3 +1329,23 @@ connectToSignalingServer();
  * - 连接：RTCPeerConnection建立P2P连接
  * - 穿透：STUN服务器辅助NAT穿透
  */
+
+// ==================== 模块化重构 ====================
+// 导入事件管理器
+import { EventManager } from './js/event-manager.js';
+
+// 创建事件管理器实例
+const eventManager = new EventManager();
+
+// 在页面加载后初始化事件管理器
+document.addEventListener('DOMContentLoaded', () => {
+  eventManager.init();
+});
+
+// 如果页面已经加载完成，立即初始化
+if (document.readyState === 'loading') {
+  // 使用上面的DOMContentLoaded监听器
+} else {
+  // 页面已经加载完成
+  eventManager.init();
+}
