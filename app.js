@@ -20,10 +20,6 @@
 
 // ==================== 全局变量 ====================
 let localStream; // 本地媒体流（摄像头+麦克风）
-let callState = "idle"; // 通话状态：idle/calling/incoming/connected
-let pendingOffer = null; // 暂存的offer，在用户点击接听后使用
-let callTimeout = null; // 通话超时定时器
-const CALL_TIMEOUT_DURATION = 10000; // 超时时间：10秒
 
 // 美颜相关变量
 let beautyProcessor = null; // 美颜处理器实例（TransformStream方式）
@@ -38,45 +34,6 @@ let processedVideoTrack = null; // 处理后的视频轨道
  */
 function log(message) {
   domManager.showStatus(message);
-}
-
-/**
- * 清理通话超时定时器
- * 在通话状态改变时调用，避免内存泄漏
- */
-function clearCallTimeout() {
-  if (callTimeout) {
-    clearTimeout(callTimeout);
-    callTimeout = null;
-    console.log("已清理超时定时器");
-  }
-}
-
-/**
- * 处理通话超时
- * 当呼叫方10秒内未收到对方响应时自动取消通话
- */
-function handleCallTimeout() {
-  console.log("处理通话超时");
-
-  // 发送取消通话信令（可选，让对方知道呼叫已取消）
-  webSocketManager.sendCallCancelled();
-
-  // 清理资源
-  webrtcManager.close();
-
-  if (localStream) {
-    localStream.getTracks().forEach((track) => track.stop());
-    localStream = null;
-  }
-
-  // 重置UI状态
-  domManager.clearLocalVideo();
-  callState = "idle";
-  domManager.setIdleState();
-  clearCallTimeout();
-
-  log("通话超时，已自动取消");
 }
 
 // ==================== 美颜处理函数 ====================
@@ -267,13 +224,11 @@ async function handleSignalingMessage(message) {
     case "call-accepted":
       // 对方接受了通话，处理answer信令
       console.log("对方接受了通话");
-      clearCallTimeout(); // 清理超时定时器
       await handleCallAccepted(message.answer);
       break;
     case "call-rejected":
       // 对方拒绝了通话，清理资源
       console.log("对方拒绝了通话");
-      clearCallTimeout(); // 清理超时定时器
       handleCallRejected();
       break;
     case "call-cancelled":
@@ -284,7 +239,6 @@ async function handleSignalingMessage(message) {
     case "call-ended":
       // 对方挂断了通话，清理资源并更新UI
       console.log("对方挂断了通话");
-      clearCallTimeout(); // 清理超时定时器
       handleCallEnded();
       break;
     case "offer":
@@ -319,12 +273,12 @@ async function handleSignalingMessage(message) {
 window.startCall = async function startCall() {
   try {
     // 状态检查：只有空闲状态才能发起通话
-    if (callState !== "idle") {
+    if (!callStateManager.isIdle()) {
       log("当前正在通话中");
       return;
     }
 
-    callState = "calling";
+    callStateManager.setCalling();
     log("正在获取摄像头权限...");
 
     // 获取本地媒体流（摄像头+麦克风）
@@ -373,24 +327,12 @@ window.startCall = async function startCall() {
     // 通过信令服务器发送来电通知（包含offer）
     webSocketManager.sendIncomingCall(offer);
 
-    // 更新UI状态
-    domManager.setCallingState();
     log("正在呼叫对方...");
 
-    // 启动超时定时器：10秒后自动取消通话
-    callTimeout = setTimeout(() => {
-      if (callState === "calling") {
-        console.log("通话超时，自动取消");
-        handleCallTimeout();
-      }
-    }, CALL_TIMEOUT_DURATION);
-
-    console.log(`已设置 ${CALL_TIMEOUT_DURATION / 1000} 秒超时定时器`);
+    console.log("通话状态设置为calling，超时定时器已启动");
   } catch (error) {
-    // 发生错误时恢复状态和清理定时器
-    callState = "idle";
-    domManager.setIdleState();
-    clearCallTimeout();
+    // 发生错误时恢复状态
+    callStateManager.setIdle();
     log("发起通话失败: " + error);
   }
 }
@@ -446,9 +388,6 @@ async function handleIceCandidate(candidate) {
 }
 
 window.hangup = function hangup() {
-  // 清理超时定时器
-  clearCallTimeout();
-
   webrtcManager.close();
 
   if (localStream) {
@@ -468,8 +407,7 @@ window.hangup = function hangup() {
   }
 
   domManager.clearAllVideos();
-  callState = "idle";
-  domManager.setIdleState();
+  callStateManager.setIdle();
 
   log("通话已结束");
 }
@@ -481,17 +419,13 @@ window.hangup = function hangup() {
  */
 function handleIncomingCall(offer) {
   // 只有在空闲状态才能接收来电
-  if (callState !== "idle") {
+  if (!callStateManager.isIdle()) {
     console.log("当前状态不是空闲，忽略来电");
     return;
   }
 
   // 更新状态并保存offer
-  callState = "incoming";
-  pendingOffer = offer;
-
-  // 显示来电弹窗，让用户选择接听或拒绝
-  domManager.showIncomingCall();
+  callStateManager.setIncoming(offer);
   log("收到来电，请选择接听或拒绝");
 }
 
@@ -501,12 +435,7 @@ function handleIncomingCall(offer) {
  */
 window.acceptCall = async function acceptCall() {
   try {
-    // 隐藏来电弹窗
-    domManager.hideIncomingCall();
-    callState = "connected";
-
-    // 清理可能存在的超时定时器（虽然被呼叫方通常没有，但为了保险起见）
-    clearCallTimeout();
+    callStateManager.setConnected();
 
     log("正在获取摄像头权限...");
 
@@ -551,6 +480,7 @@ window.acceptCall = async function acceptCall() {
 
     // 设置远程描述（对方的offer）
     console.log("设置远程描述");
+    const pendingOffer = callStateManager.getPendingOffer();
     await webrtcManager.setRemoteDescription(pendingOffer);
 
     // 创建answer回应offer
@@ -561,12 +491,10 @@ window.acceptCall = async function acceptCall() {
     console.log("发送accept消息");
     webSocketManager.sendCallAccepted(answer);
 
-    // 更新UI状态
-    domManager.setConnectedState();
     log("已接听电话");
   } catch (error) {
     console.error("接听电话错误:", error);
-    callState = "idle";
+    callStateManager.setIdle();
     log("接听电话失败: " + error);
   }
 }
@@ -575,10 +503,8 @@ window.acceptCall = async function acceptCall() {
  * 拒绝电话函数
  */
 window.rejectCall = function rejectCall() {
-  // 隐藏来电弹窗并重置状态
-  domManager.hideIncomingCall();
-  callState = "idle";
-  pendingOffer = null;
+  // 重置状态
+  callStateManager.setIdle();
 
   // 发送拒绝信令
   webSocketManager.sendCallRejected();
@@ -589,7 +515,7 @@ window.rejectCall = function rejectCall() {
 // 处理对方接受通话
 async function handleCallAccepted(answer) {
   try {
-    callState = "connected";
+    callStateManager.setConnected();
     await webrtcManager.setRemoteDescription(answer);
     log("对方接受了通话，连接建立中...");
   } catch (error) {
@@ -600,10 +526,8 @@ async function handleCallAccepted(answer) {
 
 // 处理对方拒绝通话
 function handleCallRejected() {
-  callState = "idle";
+  callStateManager.setIdle();
   webrtcManager.close();
-
-  domManager.setIdleState();
   log("对方拒绝了通话");
 }
 
@@ -612,33 +536,20 @@ function handleCallRejected() {
  * 被呼叫方收到此消息时的处理逻辑
  */
 function handleCallCancelled() {
-  // 如果正在显示来电弹窗，关闭它
-  if (callState === "incoming") {
-    domManager.hideIncomingCall();
-  }
-
   // 重置状态
-  callState = "idle";
-  pendingOffer = null;
+  callStateManager.setIdle();
 
   // 清理资源
   webrtcManager.close();
-
-  // 更新UI
-  domManager.setIdleState();
 
   log("对方已取消通话");
 }
 
 // 处理对方挂断
 function handleCallEnded() {
-  callState = "idle";
-  domManager.hideIncomingCall();
-
+  callStateManager.setIdle();
   webrtcManager.close();
-
   domManager.clearRemoteVideo();
-  domManager.setIdleState();
   log("对方已挂断通话");
 }
 
@@ -649,22 +560,43 @@ window.hangupWithNotify = function hangupWithNotify() {
 }
 
 // ==================== 模块化重构 ====================
-// 导入事件管理器、美颜处理器、WebRTC管理器、WebSocket管理器和DOM管理器
+// 导入事件管理器、美颜处理器、WebRTC管理器、WebSocket管理器、DOM管理器和通话状态管理器
 import { EventManager } from './js/event-manager.js';
 import { BeautyProcessor } from './js/beauty-processor.js';
 import { WebRTCManager } from './js/webrtc-manager.js';
 import { WebSocketManager } from './js/websocket-manager.js';
 import { DOMManager } from './js/dom-manager.js';
+import { CallStateManager } from './js/call-state-manager.js';
 
 // 创建管理器实例
 const domManager = new DOMManager();
 const eventManager = new EventManager(domManager);
 const webrtcManager = new WebRTCManager();
 const webSocketManager = new WebSocketManager();
+const callStateManager = new CallStateManager();
 
 // 在页面加载后初始化事件管理器
 document.addEventListener('DOMContentLoaded', () => {
   eventManager.init();
+  callStateManager.init(domManager, webSocketManager, webrtcManager);
+  
+  // 设置超时清理回调
+  callStateManager.setTimeoutCleanupCallback(() => {
+    if (localStream) {
+      localStream.getTracks().forEach((track) => track.stop());
+      localStream = null;
+    }
+    // 清理美颜处理器和处理后的轨道
+    if (processedVideoTrack) {
+      processedVideoTrack.stop();
+      processedVideoTrack = null;
+    }
+    if (beautyProcessor) {
+      beautyProcessor.destroy();
+      beautyProcessor = null;
+    }
+  });
+  
   connectToSignalingServer(); // 添加信令服务器连接
 });
 
