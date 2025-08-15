@@ -40,7 +40,6 @@ const contrastSlider = document.getElementById("contrastSlider"); // 对比度�
 
 // ==================== 全局变量 ====================
 let localStream; // 本地媒体流（摄像头+麦克风）
-let peerConnection; // WebRTC对等连接对象
 let socket; // WebSocket连接对象
 let callState = "idle"; // 通话状态：idle/calling/incoming/connected
 let pendingOffer = null; // 暂存的offer，在用户点击接听后使用
@@ -51,24 +50,6 @@ const CALL_TIMEOUT_DURATION = 10000; // 超时时间：10秒
 let beautyProcessor = null; // 美颜处理器实例（TransformStream方式）
 let beautyEnabled = false; // 美颜是否启用
 let processedVideoTrack = null; // 处理后的视频轨道
-
-// ==================== WebRTC配置 ====================
-/**
- * STUN服务器配置
- * STUN (Session Traversal Utilities for NAT) 服务器用于：
- * 1. 帮助客户端发现自己的公网IP地址
- * 2. 确定客户端是否位于NAT后面
- * 3. 获取NAT映射的公网端口
- *
- * Google提供的免费STUN服务器，生产环境建议使用自己的STUN/TURN服务器
- */
-const servers = {
-  iceServers: [
-    {
-      urls: "stun:stun.l.google.com:19302", // Google公共STUN服务器
-    },
-  ],
-};
 
 // ==================== 工具函数 ====================
 /**
@@ -110,10 +91,7 @@ function handleCallTimeout() {
   }
 
   // 清理资源
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
-  }
+  webrtcManager.close();
 
   if (localStream) {
     localStream.getTracks().forEach((track) => track.stop());
@@ -148,7 +126,7 @@ function initBeautyProcessor() {
 /**
  * 切换美颜状态
  */
-window.toggleBeauty = function toggleBeauty() {
+window.toggleBeauty = async function toggleBeauty() {
   beautyEnabled = !beautyEnabled;
 
   if (beautyEnabled) {
@@ -185,17 +163,12 @@ window.toggleBeauty = function toggleBeauty() {
         localVideo.srcObject = processedStream;
 
         // 如果在通话中，切换到处理后的视频轨道
-        if (peerConnection) {
-          const senders = peerConnection.getSenders();
-          const videoSender = senders.find(
-            (sender) => sender.track && sender.track.kind === "video"
-          );
-
-          if (videoSender) {
-            videoSender
-              .replaceTrack(processedVideoTrack)
-              .then(() => console.log("已切换到美颜视频流"))
-              .catch((error) => console.error("切换美颜视频流失败:", error));
+        if (webrtcManager.hasPeerConnection()) {
+          try {
+            await webrtcManager.replaceVideoTrack(processedVideoTrack);
+            console.log("已切换到美颜视频流");
+          } catch (error) {
+            console.error("切换美颜视频流失败:", error);
           }
         }
       }
@@ -218,19 +191,14 @@ window.toggleBeauty = function toggleBeauty() {
     }
 
     // 如果在通话中，切换回原始视频流
-    if (peerConnection && localStream) {
-      const senders = peerConnection.getSenders();
-      const videoSender = senders.find(
-        (sender) => sender.track && sender.track.kind === "video"
-      );
-
-      if (videoSender) {
-        const originalVideoTrack = localStream.getVideoTracks()[0];
-        if (originalVideoTrack) {
-          videoSender
-            .replaceTrack(originalVideoTrack)
-            .then(() => console.log("已切换回原始视频流"))
-            .catch((error) => console.error("切换原始视频流失败:", error));
+    if (webrtcManager.hasPeerConnection() && localStream) {
+      const originalVideoTrack = localStream.getVideoTracks()[0];
+      if (originalVideoTrack) {
+        try {
+          await webrtcManager.replaceVideoTrack(originalVideoTrack);
+          console.log("已切换回原始视频流");
+        } catch (error) {
+          console.error("切换原始视频流失败:", error);
         }
       }
     }
@@ -286,6 +254,35 @@ window.resetBeautyParameters = function resetBeautyParameters() {
  */
 function connectToSignalingServer() {
   socket = new WebSocket("ws://localhost:8080");
+  
+  // 初始化WebRTC管理器
+  webrtcManager.init(socket, remoteVideo);
+  
+  // 设置WebRTC管理器回调
+  webrtcManager.setCallbacks({
+    onRemoteTrack: (event) => {
+      log("接收到远程视频流");
+    },
+    onConnectionStateChange: (state) => {
+      log("连接状态: " + state);
+      if (state === "failed") {
+        log("连接失败，请重试");
+      } else if (state === "connected") {
+        log("视频通话已连接");
+      }
+    },
+    onIceCandidate: (candidate) => {
+      // 通过信令服务器发送ICE候选给对方
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(
+          JSON.stringify({
+            type: "ice-candidate",
+            candidate: candidate,
+          })
+        );
+      }
+    }
+  });
 
   // 连接建立成功
   socket.onopen = () => {
@@ -430,35 +427,17 @@ window.startCall = async function startCall() {
     }
 
     // 创建WebRTC对等连接
-    createPeerConnection();
+    webrtcManager.createPeerConnection();
 
-    // 将本地视频流的所有轨道添加到PeerConnection
-    // 如果美颜启用且有处理后的轨道，使用处理后的轨道；否则使用原始轨道
-    const audioTracks = localStream.getAudioTracks();
-    audioTracks.forEach((track) => {
-      peerConnection.addTrack(track, localStream);
-    });
-
+    // 将本地视频流添加到PeerConnection
     const videoTrack =
       beautyEnabled && processedVideoTrack
         ? processedVideoTrack
-        : localStream.getVideoTracks()[0];
-    if (videoTrack) {
-      // 如果是处理后的轨道，需要创建新的MediaStream
-      if (beautyEnabled && processedVideoTrack) {
-        const processedStream = new MediaStream([processedVideoTrack]);
-        audioTracks.forEach((track) => processedStream.addTrack(track));
-        peerConnection.addTrack(processedVideoTrack, processedStream);
-      } else {
-        peerConnection.addTrack(videoTrack, localStream);
-      }
-    }
+        : null;
+    webrtcManager.addLocalStream(localStream, videoTrack);
 
     // 创建offer（SDP描述符）
-    // offer包含了本地的媒体能力、编解码器等信息
-    const offer = await peerConnection.createOffer();
-    // 设置本地描述，这会触发ICE候选收集
-    await peerConnection.setLocalDescription(offer);
+    const offer = await webrtcManager.createOffer();
 
     // 通过信令服务器发送来电通知（包含offer）
     socket.send(
@@ -492,113 +471,25 @@ window.startCall = async function startCall() {
   }
 }
 
-/**
- * 创建WebRTC对等连接
- * PeerConnection是WebRTC的核心，负责：
- * 1. 媒体流传输
- * 2. ICE候选收集和交换
- * 3. 连接状态管理
- */
-function createPeerConnection() {
-  console.log("创建PeerConnection");
-  // 使用STUN服务器配置创建RTCPeerConnection实例
-  peerConnection = new RTCPeerConnection(servers);
-
-  // ICE候选事件处理
-  // 当发现新的ICE候选时，需要发送给对方进行NAT穿透
-  peerConnection.onicecandidate = (event) => {
-    if (event.candidate) {
-      console.log("发送ICE候选:", event.candidate);
-      // 通过信令服务器发送ICE候选给对方
-      socket.send(
-        JSON.stringify({
-          type: "ice-candidate",
-          candidate: event.candidate,
-        })
-      );
-    } else {
-      console.log("ICE候选收集完成");
-    }
-  };
-
-  // 远程媒体流事件处理
-  // 当接收到对方的音视频流时触发
-  peerConnection.ontrack = (event) => {
-    console.log("收到远程轨道:", event);
-    // 将远程视频流显示在页面上
-    remoteVideo.srcObject = event.streams[0];
-    log("接收到远程视频流");
-  };
-
-  // 连接状态变化事件
-  // 监控WebRTC连接的整体状态
-  peerConnection.onconnectionstatechange = () => {
-    console.log("连接状态变化:", peerConnection.connectionState);
-    log("连接状态: " + peerConnection.connectionState);
-
-    // 根据连接状态处理异常情况
-    if (peerConnection.connectionState === "failed") {
-      log("连接失败，请重试");
-    } else if (peerConnection.connectionState === "connected") {
-      log("视频通话已连接");
-    }
-  };
-
-  // ICE连接状态变化事件
-  // 监控NAT穿透和网络连接状态
-  peerConnection.oniceconnectionstatechange = () => {
-    console.log("ICE连接状态变化:", peerConnection.iceConnectionState);
-    log("ICE连接状态: " + peerConnection.iceConnectionState);
-  };
-
-  // ICE收集状态变化事件
-  // 监控ICE候选收集过程
-  peerConnection.onicegatheringstatechange = () => {
-    console.log("ICE收集状态变化:", peerConnection.iceGatheringState);
-  };
-}
-
 async function handleOffer(offer) {
   try {
     console.log("处理收到的offer:", offer);
-    createPeerConnection();
+    webrtcManager.createPeerConnection();
 
     // 添加本地媒体流轨道
     if (localStream) {
-      const audioTracks = localStream.getAudioTracks();
-      audioTracks.forEach((track) => {
-        console.log("添加音频轨道:", track.kind);
-        peerConnection.addTrack(track, localStream);
-      });
-
       const videoTrack =
         beautyEnabled && processedVideoTrack
           ? processedVideoTrack
-          : localStream.getVideoTracks()[0];
-      if (videoTrack) {
-        console.log(
-          "添加视频轨道:",
-          videoTrack.kind,
-          beautyEnabled ? "(美颜处理后)" : "(原始)"
-        );
-        if (beautyEnabled && processedVideoTrack) {
-          const processedStream = new MediaStream([processedVideoTrack]);
-          audioTracks.forEach((track) => processedStream.addTrack(track));
-          peerConnection.addTrack(processedVideoTrack, processedStream);
-        } else {
-          peerConnection.addTrack(videoTrack, localStream);
-        }
-      }
+          : null;
+      webrtcManager.addLocalStream(localStream, videoTrack);
     }
 
     console.log("设置远程描述");
-    await peerConnection.setRemoteDescription(offer);
+    await webrtcManager.setRemoteDescription(offer);
 
     console.log("创建answer");
-    const answer = await peerConnection.createAnswer();
-
-    console.log("设置本地描述");
-    await peerConnection.setLocalDescription(answer);
+    const answer = await webrtcManager.createAnswer();
 
     console.log("发送answer");
     socket.send(
@@ -620,7 +511,7 @@ async function handleOffer(offer) {
 async function handleAnswer(answer) {
   try {
     console.log("处理收到的answer:", answer);
-    await peerConnection.setRemoteDescription(answer);
+    await webrtcManager.setRemoteDescription(answer);
     log("通话已建立");
   } catch (error) {
     console.error("处理answer错误:", error);
@@ -630,7 +521,7 @@ async function handleAnswer(answer) {
 
 async function handleIceCandidate(candidate) {
   try {
-    await peerConnection.addIceCandidate(candidate);
+    await webrtcManager.addIceCandidate(candidate);
   } catch (error) {
     log("添加ICE候选失败: " + error);
   }
@@ -640,10 +531,7 @@ window.hangup = function hangup() {
   // 清理超时定时器
   clearCallTimeout();
 
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
-  }
+  webrtcManager.close();
 
   if (localStream) {
     localStream.getTracks().forEach((track) => track.stop());
@@ -738,46 +626,22 @@ window.acceptCall = async function acceptCall() {
     }
 
     // 创建PeerConnection并添加本地媒体流
-    createPeerConnection();
+    webrtcManager.createPeerConnection();
 
-    // 添加音频轨道
-    const audioTracks = localStream.getAudioTracks();
-    audioTracks.forEach((track) => {
-      console.log("添加音频轨道:", track.kind);
-      peerConnection.addTrack(track, localStream);
-    });
-
-    // 添加视频轨道（如果美颜启用且有处理后的轨道，使用处理后的轨道）
+    // 添加本地媒体流
     const videoTrack =
       beautyEnabled && processedVideoTrack
         ? processedVideoTrack
-        : localStream.getVideoTracks()[0];
-    if (videoTrack) {
-      console.log(
-        "添加视频轨道:",
-        videoTrack.kind,
-        beautyEnabled ? "(美颜处理后)" : "(原始)"
-      );
-      if (beautyEnabled && processedVideoTrack) {
-        const processedStream = new MediaStream([processedVideoTrack]);
-        audioTracks.forEach((track) => processedStream.addTrack(track));
-        peerConnection.addTrack(processedVideoTrack, processedStream);
-      } else {
-        peerConnection.addTrack(videoTrack, localStream);
-      }
-    }
+        : null;
+    webrtcManager.addLocalStream(localStream, videoTrack);
 
     // 设置远程描述（对方的offer）
     console.log("设置远程描述");
-    await peerConnection.setRemoteDescription(pendingOffer);
+    await webrtcManager.setRemoteDescription(pendingOffer);
 
     // 创建answer回应offer
     console.log("创建answer");
-    const answer = await peerConnection.createAnswer();
-
-    // 设置本地描述
-    console.log("设置本地描述");
-    await peerConnection.setLocalDescription(answer);
+    const answer = await webrtcManager.createAnswer();
 
     // 发送接受通话的信令（包含answer）
     console.log("发送accept消息");
@@ -822,7 +686,7 @@ window.rejectCall = function rejectCall() {
 async function handleCallAccepted(answer) {
   try {
     callState = "connected";
-    await peerConnection.setRemoteDescription(answer);
+    await webrtcManager.setRemoteDescription(answer);
     log("对方接受了通话，连接建立中...");
   } catch (error) {
     console.error("处理通话接受错误:", error);
@@ -833,10 +697,7 @@ async function handleCallAccepted(answer) {
 // 处理对方拒绝通话
 function handleCallRejected() {
   callState = "idle";
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
-  }
+  webrtcManager.close();
 
   callBtn.disabled = false;
   hangupBtn.disabled = true;
@@ -858,10 +719,7 @@ function handleCallCancelled() {
   pendingOffer = null;
 
   // 清理资源
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
-  }
+  webrtcManager.close();
 
   // 更新UI
   callBtn.disabled = false;
@@ -875,10 +733,7 @@ function handleCallEnded() {
   callState = "idle";
   incomingCall.style.display = "none";
 
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
-  }
+  webrtcManager.close();
 
   remoteVideo.srcObject = null;
   callBtn.disabled = false;
@@ -897,9 +752,30 @@ window.hangupWithNotify = function hangupWithNotify() {
   hangup();
 }
 
-// ==================== 自动初始化 ====================
-// 页面加载时自动连接信令服务器，无需用户手动操作
-connectToSignalingServer();
+// ==================== 模块化重构 ====================
+// 导入事件管理器、美颜处理器和WebRTC管理器
+import { EventManager } from './js/event-manager.js';
+import { BeautyProcessor } from './js/beauty-processor.js';
+import { WebRTCManager } from './js/webrtc-manager.js';
+
+// 创建管理器实例
+const eventManager = new EventManager();
+const webrtcManager = new WebRTCManager();
+
+// 在页面加载后初始化事件管理器
+document.addEventListener('DOMContentLoaded', () => {
+  eventManager.init();
+  connectToSignalingServer(); // 添加信令服务器连接
+});
+
+// // 如果页面已经加载完成，立即初始化
+// if (document.readyState === 'loading') {
+//   // 使用上面的DOMContentLoaded监听器
+// } else {
+//   // 页面已经加载完成
+//   eventManager.init();
+//   connectToSignalingServer(); // 添加信令服务器连接
+// }
 
 /**
  * ==================== WebRTC通话完整流程总结 ====================
@@ -932,24 +808,3 @@ connectToSignalingServer();
  * - 连接：RTCPeerConnection建立P2P连接
  * - 穿透：STUN服务器辅助NAT穿透
  */
-
-// ==================== 模块化重构 ====================
-// 导入事件管理器和美颜处理器
-import { EventManager } from './js/event-manager.js';
-import { BeautyProcessor } from './js/beauty-processor.js';
-
-// 创建事件管理器实例
-const eventManager = new EventManager();
-
-// 在页面加载后初始化事件管理器
-document.addEventListener('DOMContentLoaded', () => {
-  eventManager.init();
-});
-
-// 如果页面已经加载完成，立即初始化
-if (document.readyState === 'loading') {
-  // 使用上面的DOMContentLoaded监听器
-} else {
-  // 页面已经加载完成
-  eventManager.init();
-}
