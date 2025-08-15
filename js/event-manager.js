@@ -7,8 +7,16 @@
  * 事件管理器类
  */
 export class EventManager {
-  constructor() {
+  constructor(domManager) {
     this.isInitialized = false;
+    this.domManager = domManager;
+  }
+
+  /**
+   * 设置DOM管理器引用
+   */
+  setDOMManager(domManager) {
+    this.domManager = domManager;
   }
 
   /**
@@ -17,6 +25,11 @@ export class EventManager {
   init() {
     if (this.isInitialized) {
       console.warn('事件管理器已经初始化过了');
+      return;
+    }
+
+    if (!this.domManager) {
+      console.error('DOM管理器未设置，无法绑定事件');
       return;
     }
 
@@ -32,10 +45,7 @@ export class EventManager {
    * 绑定通话控制事件
    */
   bindCallControlEvents() {
-    const callBtn = document.getElementById('callBtn');
-    const hangupBtn = document.getElementById('hangupBtn');
-    const acceptBtn = document.getElementById('acceptBtn');
-    const rejectBtn = document.getElementById('rejectBtn');
+    const { callBtn, hangupBtn, acceptBtn, rejectBtn } = this.domManager.getElements();
 
     if (callBtn) {
       callBtn.addEventListener('click', () => {
@@ -74,11 +84,13 @@ export class EventManager {
    * 绑定美颜控制事件
    */
   bindBeautyEvents() {
-    const beautyToggle = document.getElementById('beautyToggle');
-    const beautySettings = document.getElementById('beautySettings');
-    const beautyClose = document.getElementById('beautyClose');
-    const beautyReset = document.getElementById('beautyReset');
-    const beautyPanel = document.getElementById('beautyPanel');
+    const { 
+      beautyToggle, 
+      beautySettings, 
+      beautyClose, 
+      beautyReset, 
+      beautyPanel 
+    } = this.domManager.getElements();
 
     if (beautyToggle) {
       beautyToggle.addEventListener('click', () => {
@@ -90,17 +102,13 @@ export class EventManager {
 
     if (beautySettings) {
       beautySettings.addEventListener('click', () => {
-        if (beautyPanel) {
-          beautyPanel.style.display = 'flex';
-        }
+        this.domManager.showBeautyPanel();
       });
     }
 
     if (beautyClose) {
       beautyClose.addEventListener('click', () => {
-        if (beautyPanel) {
-          beautyPanel.style.display = 'none';
-        }
+        this.domManager.hideBeautyPanel();
       });
     }
 
@@ -116,7 +124,7 @@ export class EventManager {
     if (beautyPanel) {
       beautyPanel.addEventListener('click', (e) => {
         if (e.target === beautyPanel) {
-          beautyPanel.style.display = 'none';
+          this.domManager.hideBeautyPanel();
         }
       });
     }
@@ -126,9 +134,11 @@ export class EventManager {
    * 绑定美颜参数滑块事件
    */
   bindSliderEvents() {
-    const smoothnessSlider = document.getElementById('smoothnessSlider');
-    const brightnessSlider = document.getElementById('brightnessSlider');
-    const contrastSlider = document.getElementById('contrastSlider');
+    const { 
+      smoothnessSlider, 
+      brightnessSlider, 
+      contrastSlider 
+    } = this.domManager.getElements();
     
     const sliders = [smoothnessSlider, brightnessSlider, contrastSlider].filter(Boolean);
     
@@ -137,11 +147,7 @@ export class EventManager {
       
       slider.addEventListener('input', (e) => {
         // 更新显示值
-        const valueSpan = slider.parentElement.querySelector('.slider-value');
-        if (valueSpan) {
-          const displayValue = e.target.value;
-          valueSpan.textContent = displayValue + '%';
-        }
+        this.domManager.updateSliderDisplay(slider);
 
         // 更新美颜参数
         if (window.updateBeautyParameters) {

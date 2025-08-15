@@ -18,26 +18,6 @@
  * 3. 双方：交换ICE候选 → NAT穿透 → 建立P2P连接 → 开始音视频传输
  */
 
-// ==================== DOM元素引用 ====================
-const localVideo = document.getElementById("localVideo"); // 本地视频元素
-const remoteVideo = document.getElementById("remoteVideo"); // 远程视频元素
-const callBtn = document.getElementById("callBtn"); // 发起通话按钮
-const hangupBtn = document.getElementById("hangupBtn"); // 挂断按钮
-const status = document.getElementById("status"); // 状态显示元素
-const incomingCall = document.getElementById("incomingCall"); // 来电弹窗
-const acceptBtn = document.getElementById("acceptBtn"); // 接听按钮
-const rejectBtn = document.getElementById("rejectBtn"); // 拒绝按钮
-
-// 美颜相关DOM元素
-const beautyToggle = document.getElementById("beautyToggle"); // 美颜开关按钮
-const beautySettings = document.getElementById("beautySettings"); // 美颜设置按钮
-const beautyPanel = document.getElementById("beautyPanel"); // 美颜设置面板
-const beautyClose = document.getElementById("beautyClose"); // 关闭设置按钮
-const beautyReset = document.getElementById("beautyReset"); // 重置按钮
-const smoothnessSlider = document.getElementById("smoothnessSlider"); // 磨皮滑块
-const brightnessSlider = document.getElementById("brightnessSlider"); // 美白滑块
-const contrastSlider = document.getElementById("contrastSlider"); // 对比度滑块
-
 // ==================== 全局变量 ====================
 let localStream; // 本地媒体流（摄像头+麦克风）
 let callState = "idle"; // 通话状态：idle/calling/incoming/connected
@@ -57,8 +37,7 @@ let processedVideoTrack = null; // 处理后的视频轨道
  * @param {string} message - 要显示的消息
  */
 function log(message) {
-  console.log(message);
-  status.textContent = message;
+  domManager.showStatus(message);
 }
 
 /**
@@ -92,10 +71,9 @@ function handleCallTimeout() {
   }
 
   // 重置UI状态
-  localVideo.srcObject = null;
+  domManager.clearLocalVideo();
   callState = "idle";
-  callBtn.disabled = false;
-  hangupBtn.disabled = true;
+  domManager.setIdleState();
   clearCallTimeout();
 
   log("通话超时，已自动取消");
@@ -134,9 +112,8 @@ window.toggleBeauty = async function toggleBeauty() {
     }
 
     beautyProcessor.enable();
-    beautyToggle.textContent = "🎨 关闭美颜";
-    beautyToggle.classList.add("active");
-    beautySettings.disabled = false;
+    domManager.setBeautyToggleState(true);
+    domManager.setBeautySettingsState(true);
 
     // 如果已有本地视频流，创建处理后的轨道
     if (localStream) {
@@ -153,7 +130,7 @@ window.toggleBeauty = async function toggleBeauty() {
         audioTracks.forEach((track) => processedStream.addTrack(track));
 
         // 更新本地video元素显示美颜后的效果
-        localVideo.srcObject = processedStream;
+        domManager.setLocalVideoStream(processedStream);
 
         // 如果在通话中，切换到处理后的视频轨道
         if (webrtcManager.hasPeerConnection()) {
@@ -174,13 +151,12 @@ window.toggleBeauty = async function toggleBeauty() {
       beautyProcessor.disable();
     }
 
-    beautyToggle.textContent = "🎨 开启美颜";
-    beautyToggle.classList.remove("active");
-    beautySettings.disabled = true;
+    domManager.setBeautyToggleState(false);
+    domManager.setBeautySettingsState(false);
 
     // 恢复本地video元素显示原始视频流
     if (localStream) {
-      localVideo.srcObject = localStream;
+      domManager.setLocalVideoStream(localStream);
     }
 
     // 如果在通话中，切换回原始视频流
@@ -212,12 +188,7 @@ window.toggleBeauty = async function toggleBeauty() {
 window.updateBeautyParameters = function updateBeautyParameters() {
   if (!beautyProcessor) return;
 
-  const params = {
-    smoothness: smoothnessSlider.value / 100,
-    brightness: brightnessSlider.value / 100,
-    contrast: contrastSlider.value / 100,
-  };
-
+  const params = domManager.getBeautyParameters();
   beautyProcessor.updateParameters(params);
   console.log("美颜参数已更新:", params);
 }
@@ -226,16 +197,7 @@ window.updateBeautyParameters = function updateBeautyParameters() {
  * 重置美颜参数
  */
 window.resetBeautyParameters = function resetBeautyParameters() {
-  smoothnessSlider.value = 30;
-  brightnessSlider.value = 20;
-  contrastSlider.value = 100;
-
-  // 更新显示
-  document.querySelectorAll(".slider-value").forEach((elem, index) => {
-    const values = ["30%", "20%", "100%"];
-    elem.textContent = values[index];
-  });
-
+  domManager.resetBeautyParameters();
   // 应用参数
   updateBeautyParameters();
 }
@@ -264,7 +226,7 @@ function connectToSignalingServer() {
   });
   
   // 初始化WebRTC管理器
-  webrtcManager.init(webSocketManager, remoteVideo);
+  webrtcManager.init(webSocketManager, domManager.remoteVideo);
   
   // 设置WebRTC管理器回调
   webrtcManager.setCallbacks({
@@ -372,7 +334,7 @@ window.startCall = async function startCall() {
         video: true, // 启用视频
         audio: true, // 启用音频
       });
-      localVideo.srcObject = localStream; // 先设置原始流
+      domManager.setLocalVideoStream(localStream); // 先设置原始流
 
       // 如果美颜已启用，立即创建美颜处理流
       if (beautyEnabled && beautyProcessor) {
@@ -388,7 +350,7 @@ window.startCall = async function startCall() {
           audioTracks.forEach((track) => processedStream.addTrack(track));
 
           // 更新本地video显示美颜效果
-          localVideo.srcObject = processedStream;
+          domManager.setLocalVideoStream(processedStream);
         }
       }
 
@@ -412,8 +374,7 @@ window.startCall = async function startCall() {
     webSocketManager.sendIncomingCall(offer);
 
     // 更新UI状态
-    callBtn.disabled = true;
-    hangupBtn.disabled = false;
+    domManager.setCallingState();
     log("正在呼叫对方...");
 
     // 启动超时定时器：10秒后自动取消通话
@@ -428,8 +389,7 @@ window.startCall = async function startCall() {
   } catch (error) {
     // 发生错误时恢复状态和清理定时器
     callState = "idle";
-    callBtn.disabled = false;
-    hangupBtn.disabled = true;
+    domManager.setIdleState();
     clearCallTimeout();
     log("发起通话失败: " + error);
   }
@@ -458,8 +418,7 @@ async function handleOffer(offer) {
     console.log("发送answer");
     webSocketManager.sendAnswer(answer);
 
-    callBtn.disabled = true;
-    hangupBtn.disabled = false;
+    domManager.setConnectedState();
     log("已接受通话");
   } catch (error) {
     console.error("处理offer错误:", error);
@@ -508,13 +467,9 @@ window.hangup = function hangup() {
     beautyProcessor = null;
   }
 
-  localVideo.srcObject = null;
-  remoteVideo.srcObject = null;
-
+  domManager.clearAllVideos();
   callState = "idle";
-
-  callBtn.disabled = false;
-  hangupBtn.disabled = true;
+  domManager.setIdleState();
 
   log("通话已结束");
 }
@@ -536,7 +491,7 @@ function handleIncomingCall(offer) {
   pendingOffer = offer;
 
   // 显示来电弹窗，让用户选择接听或拒绝
-  incomingCall.style.display = "flex";
+  domManager.showIncomingCall();
   log("收到来电，请选择接听或拒绝");
 }
 
@@ -547,7 +502,7 @@ function handleIncomingCall(offer) {
 window.acceptCall = async function acceptCall() {
   try {
     // 隐藏来电弹窗
-    incomingCall.style.display = "none";
+    domManager.hideIncomingCall();
     callState = "connected";
 
     // 清理可能存在的超时定时器（虽然被呼叫方通常没有，但为了保险起见）
@@ -561,7 +516,7 @@ window.acceptCall = async function acceptCall() {
         video: true,
         audio: true,
       });
-      localVideo.srcObject = localStream; // 先设置原始流
+      domManager.setLocalVideoStream(localStream); // 先设置原始流
 
       // 如果美颜已启用，立即创建美颜处理流
       if (beautyEnabled && beautyProcessor) {
@@ -577,7 +532,7 @@ window.acceptCall = async function acceptCall() {
           audioTracks.forEach((track) => processedStream.addTrack(track));
 
           // 更新本地video显示美颜效果
-          localVideo.srcObject = processedStream;
+          domManager.setLocalVideoStream(processedStream);
         }
       }
 
@@ -607,8 +562,7 @@ window.acceptCall = async function acceptCall() {
     webSocketManager.sendCallAccepted(answer);
 
     // 更新UI状态
-    callBtn.disabled = true;
-    hangupBtn.disabled = false;
+    domManager.setConnectedState();
     log("已接听电话");
   } catch (error) {
     console.error("接听电话错误:", error);
@@ -622,7 +576,7 @@ window.acceptCall = async function acceptCall() {
  */
 window.rejectCall = function rejectCall() {
   // 隐藏来电弹窗并重置状态
-  incomingCall.style.display = "none";
+  domManager.hideIncomingCall();
   callState = "idle";
   pendingOffer = null;
 
@@ -649,8 +603,7 @@ function handleCallRejected() {
   callState = "idle";
   webrtcManager.close();
 
-  callBtn.disabled = false;
-  hangupBtn.disabled = true;
+  domManager.setIdleState();
   log("对方拒绝了通话");
 }
 
@@ -661,7 +614,7 @@ function handleCallRejected() {
 function handleCallCancelled() {
   // 如果正在显示来电弹窗，关闭它
   if (callState === "incoming") {
-    incomingCall.style.display = "none";
+    domManager.hideIncomingCall();
   }
 
   // 重置状态
@@ -672,8 +625,7 @@ function handleCallCancelled() {
   webrtcManager.close();
 
   // 更新UI
-  callBtn.disabled = false;
-  hangupBtn.disabled = true;
+  domManager.setIdleState();
 
   log("对方已取消通话");
 }
@@ -681,13 +633,12 @@ function handleCallCancelled() {
 // 处理对方挂断
 function handleCallEnded() {
   callState = "idle";
-  incomingCall.style.display = "none";
+  domManager.hideIncomingCall();
 
   webrtcManager.close();
 
-  remoteVideo.srcObject = null;
-  callBtn.disabled = false;
-  hangupBtn.disabled = true;
+  domManager.clearRemoteVideo();
+  domManager.setIdleState();
   log("对方已挂断通话");
 }
 
@@ -698,14 +649,16 @@ window.hangupWithNotify = function hangupWithNotify() {
 }
 
 // ==================== 模块化重构 ====================
-// 导入事件管理器、美颜处理器、WebRTC管理器和WebSocket管理器
+// 导入事件管理器、美颜处理器、WebRTC管理器、WebSocket管理器和DOM管理器
 import { EventManager } from './js/event-manager.js';
 import { BeautyProcessor } from './js/beauty-processor.js';
 import { WebRTCManager } from './js/webrtc-manager.js';
 import { WebSocketManager } from './js/websocket-manager.js';
+import { DOMManager } from './js/dom-manager.js';
 
 // 创建管理器实例
-const eventManager = new EventManager();
+const domManager = new DOMManager();
+const eventManager = new EventManager(domManager);
 const webrtcManager = new WebRTCManager();
 const webSocketManager = new WebSocketManager();
 
