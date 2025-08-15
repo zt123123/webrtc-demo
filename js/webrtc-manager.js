@@ -20,7 +20,7 @@ export class WebRTCManager {
     this.peerConnection = null;
     this.localStream = null;
     this.remoteVideo = null;
-    this.socket = null;
+    this.webSocketManager = null;
     
     // 事件回调
     this.onRemoteTrack = null;
@@ -31,8 +31,8 @@ export class WebRTCManager {
   /**
    * 初始化WebRTC管理器
    */
-  init(socket, remoteVideo) {
-    this.socket = socket;
+  init(webSocketManager, remoteVideo) {
+    this.webSocketManager = webSocketManager;
     this.remoteVideo = remoteVideo;
     console.log('WebRTC管理器初始化完成');
   }
@@ -265,7 +265,7 @@ export class WebRTCManager {
     this.close();
     this.localStream = null;
     this.remoteVideo = null;
-    this.socket = null;
+    this.webSocketManager = null;
     this.onRemoteTrack = null;
     this.onConnectionStateChange = null;
     this.onIceCandidate = null;

@@ -40,7 +40,6 @@ const contrastSlider = document.getElementById("contrastSlider"); // 对比度�
 
 // ==================== 全局变量 ====================
 let localStream; // 本地媒体流（摄像头+麦克风）
-let socket; // WebSocket连接对象
 let callState = "idle"; // 通话状态：idle/calling/incoming/connected
 let pendingOffer = null; // 暂存的offer，在用户点击接听后使用
 let callTimeout = null; // 通话超时定时器
@@ -82,13 +81,7 @@ function handleCallTimeout() {
   console.log("处理通话超时");
 
   // 发送取消通话信令（可选，让对方知道呼叫已取消）
-  if (socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(
-      JSON.stringify({
-        type: "call-cancelled",
-      })
-    );
-  }
+  webSocketManager.sendCallCancelled();
 
   // 清理资源
   webrtcManager.close();
@@ -253,10 +246,25 @@ window.resetBeautyParameters = function resetBeautyParameters() {
  * 建立与信令服务器的连接，用于交换WebRTC信令消息
  */
 function connectToSignalingServer() {
-  socket = new WebSocket("ws://localhost:8080");
+  // 设置WebSocket管理器回调
+  webSocketManager.setCallbacks({
+    onOpen: () => {
+      log("已连接到信令服务器");
+    },
+    onClose: (event) => {
+      log("与信令服务器断开连接");
+    },
+    onError: (error) => {
+      console.error("WebSocket错误:", error);
+      log("信令服务器连接错误");
+    },
+    onMessage: async (message) => {
+      await handleSignalingMessage(message);
+    }
+  });
   
   // 初始化WebRTC管理器
-  webrtcManager.init(socket, remoteVideo);
+  webrtcManager.init(webSocketManager, remoteVideo);
   
   // 设置WebRTC管理器回调
   webrtcManager.setCallbacks({
@@ -272,52 +280,13 @@ function connectToSignalingServer() {
       }
     },
     onIceCandidate: (candidate) => {
-      // 通过信令服务器发送ICE候选给对方
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(
-          JSON.stringify({
-            type: "ice-candidate",
-            candidate: candidate,
-          })
-        );
-      }
+      // 通过WebSocket管理器发送ICE候选
+      webSocketManager.sendIceCandidate(candidate);
     }
   });
 
-  // 连接建立成功
-  socket.onopen = () => {
-    log("已连接到信令服务器");
-  };
-
-  // 接收到服务器消息
-  socket.onmessage = async (event) => {
-    try {
-      let data = event.data;
-
-      // WebSocket可能发送Blob格式的数据，需要转换为文本
-      if (data instanceof Blob) {
-        data = await data.text();
-      }
-
-      const message = JSON.parse(data);
-      console.log("收到信令消息:", message);
-      await handleSignalingMessage(message);
-    } catch (error) {
-      console.error("处理信令消息错误:", error);
-      console.error("原始数据:", event.data);
-    }
-  };
-
-  // 连接断开
-  socket.onclose = () => {
-    log("与信令服务器断开连接");
-  };
-
-  // 连接错误
-  socket.onerror = (error) => {
-    console.error("WebSocket错误:", error);
-    log("信令服务器连接错误: " + error);
-  };
+  // 连接到WebSocket服务器
+  webSocketManager.connect();
 }
 
 /**
@@ -440,12 +409,7 @@ window.startCall = async function startCall() {
     const offer = await webrtcManager.createOffer();
 
     // 通过信令服务器发送来电通知（包含offer）
-    socket.send(
-      JSON.stringify({
-        type: "incoming-call",
-        offer: offer,
-      })
-    );
+    webSocketManager.sendIncomingCall(offer);
 
     // 更新UI状态
     callBtn.disabled = true;
@@ -492,12 +456,7 @@ async function handleOffer(offer) {
     const answer = await webrtcManager.createAnswer();
 
     console.log("发送answer");
-    socket.send(
-      JSON.stringify({
-        type: "answer",
-        answer: answer,
-      })
-    );
+    webSocketManager.sendAnswer(answer);
 
     callBtn.disabled = true;
     hangupBtn.disabled = false;
@@ -645,12 +604,7 @@ window.acceptCall = async function acceptCall() {
 
     // 发送接受通话的信令（包含answer）
     console.log("发送accept消息");
-    socket.send(
-      JSON.stringify({
-        type: "call-accepted",
-        answer: answer,
-      })
-    );
+    webSocketManager.sendCallAccepted(answer);
 
     // 更新UI状态
     callBtn.disabled = true;
@@ -673,11 +627,7 @@ window.rejectCall = function rejectCall() {
   pendingOffer = null;
 
   // 发送拒绝信令
-  socket.send(
-    JSON.stringify({
-      type: "call-rejected",
-    })
-  );
+  webSocketManager.sendCallRejected();
 
   log("已拒绝来电");
 }
@@ -743,24 +693,21 @@ function handleCallEnded() {
 
 // 修改挂断函数以发送通知
 window.hangupWithNotify = function hangupWithNotify() {
-  socket.send(
-    JSON.stringify({
-      type: "call-ended",
-    })
-  );
-
+  webSocketManager.sendCallEnded();
   hangup();
 }
 
 // ==================== 模块化重构 ====================
-// 导入事件管理器、美颜处理器和WebRTC管理器
+// 导入事件管理器、美颜处理器、WebRTC管理器和WebSocket管理器
 import { EventManager } from './js/event-manager.js';
 import { BeautyProcessor } from './js/beauty-processor.js';
 import { WebRTCManager } from './js/webrtc-manager.js';
+import { WebSocketManager } from './js/websocket-manager.js';
 
 // 创建管理器实例
 const eventManager = new EventManager();
 const webrtcManager = new WebRTCManager();
+const webSocketManager = new WebSocketManager();
 
 // 在页面加载后初始化事件管理器
 document.addEventListener('DOMContentLoaded', () => {
