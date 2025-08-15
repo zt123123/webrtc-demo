@@ -1,0 +1,16 @@
+{
+  "name": "webrtc-video-demo",
+  "version": "1.0.0",
+  "description": "WebRTC视频传输演示",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.13.0"
+  },
+  "keywords": ["webrtc", "video", "demo"],
+  "author": "",
+  "license": "MIT"
+}
