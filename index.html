@@ -131,23 +131,6 @@
       position: relative;
     }
 
-    .video-display {
-      position: relative;
-      display: inline-block;
-    }
-
-    #beautyCanvas {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 400px;
-      height: 300px;
-      background-color: transparent;
-      border: 2px solid #555;
-      border-radius: 8px;
-      z-index: 10;
-    }
-
     .beauty-controls {
       margin-top: 10px;
       text-align: center;
@@ -313,10 +296,7 @@
     <div class="video-container">
       <div class="local-video-wrapper">
         <h3>本地视频</h3>
-        <div class="video-display">
-          <video id="localVideo" autoplay muted></video>
-          <canvas id="beautyCanvas" width="400" height="300" style="display: none;"></canvas>
-        </div>
+        <video id="localVideo" autoplay muted></video>
         <div class="beauty-controls">
           <button id="beautyToggle" class="beauty-btn">🎨 开启美颜</button>
           <button id="beautySettings" class="beauty-btn" disabled>⚙️ 设置</button>
@@ -416,7 +396,6 @@
     const rejectBtn = document.getElementById('rejectBtn');      // 拒绝按钮
 
     // 美颜相关DOM元素
-    const beautyCanvas = document.getElementById('beautyCanvas'); // 美颜画布
     const beautyToggle = document.getElementById('beautyToggle'); // 美颜开关按钮
     const beautySettings = document.getElementById('beautySettings'); // 美颜设置按钮
     const beautyPanel = document.getElementById('beautyPanel');   // 美颜设置面板
@@ -436,10 +415,9 @@
     const CALL_TIMEOUT_DURATION = 10000; // 超时时间：10秒
 
     // 美颜相关变量
-    let beautyFilter = null;  // 美颜滤镜实例
-    let beautyEnabled = false; // 美颜是否启用
-    let canvasStream = null; // Canvas视频流（始终使用）
-    let animationId = null;   // 动画帧ID
+    let beautyProcessor = null;   // 美颜处理器实例（TransformStream方式）
+    let beautyEnabled = false;    // 美颜是否启用
+    let processedVideoTrack = null; // 处理后的视频轨道
 
     // ==================== WebRTC配置 ====================
     /**
@@ -517,18 +495,19 @@
       log('通话超时，已自动取消');
     }
 
-    // ==================== 美颜滤镜类 ====================
+    // ==================== TransformStream美颜处理器 ====================
     /**
-     * WebGL美颜滤镜类
-     * 使用WebGL着色器实现实时美颜效果
+     * 基于TransformStream的美颜处理器
+     * 使用MediaStreamTrackProcessor和MediaStreamTrackGenerator
+     * 配合OffscreenCanvas实现直接视频流处理
      */
-    class BeautyFilter {
-      constructor(canvas) {
-        this.canvas = canvas;
-        this.gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
-        
-        if (!this.gl) {
-          throw new Error('WebGL不支持');
+    class BeautyProcessor {
+      constructor() {
+        // 检查浏览器支持
+        if (!('MediaStreamTrackProcessor' in window) || 
+            !('MediaStreamTrackGenerator' in window) || 
+            !('VideoFrame' in window)) {
+          throw new Error('浏览器不支持所需的API');
         }
 
         // 美颜参数
@@ -538,15 +517,37 @@
           contrast: 1.0      // 对比度 0.5-1.5
         };
 
-        this.texture = null;
-        this.frameBuffer = null;
+        this.enabled = false;
+        this.processor = null;
+        this.generator = null;
+        this.transformStream = null;
+        this.canvas = null;
+        this.gl = null;
         this.program = null;
+        this.texture = null;
         this.vertexBuffer = null;
         this.texCoordBuffer = null;
+
+        this.initOffscreenCanvas();
+      }
+
+      /**
+       * 初始化离屏Canvas和WebGL
+       */
+      initOffscreenCanvas() {
+        // 创建OffscreenCanvas
+        this.canvas = new OffscreenCanvas(640, 480);
+        this.gl = this.canvas.getContext('webgl2') || this.canvas.getContext('webgl');
+        
+        if (!this.gl) {
+          throw new Error('WebGL不支持');
+        }
 
         this.initShaders();
         this.initBuffers();
         this.initTexture();
+        
+        console.log('OffscreenCanvas WebGL初始化完成');
       }
 
       /**
@@ -601,19 +602,21 @@
           void main() {
             vec4 originalColor = texture2D(u_texture, v_texCoord);
             
-            // 应用高斯模糊进行磨皮
-            vec4 blurredColor = gaussianBlur(u_texture, v_texCoord, u_resolution);
-            
-            // 混合原始和模糊图像
-            vec4 smoothedColor = mix(originalColor, blurredColor, u_smoothness);
+            if (u_smoothness > 0.0) {
+              // 应用高斯模糊进行磨皮
+              vec4 blurredColor = gaussianBlur(u_texture, v_texCoord, u_resolution);
+              
+              // 混合原始和模糊图像
+              originalColor = mix(originalColor, blurredColor, u_smoothness);
+            }
             
             // 调整亮度和对比度
-            smoothedColor.rgb = (smoothedColor.rgb - 0.5) * u_contrast + 0.5 + u_brightness;
+            originalColor.rgb = (originalColor.rgb - 0.5) * u_contrast + 0.5 + u_brightness;
             
             // 确保颜色值在有效范围内
-            smoothedColor.rgb = clamp(smoothedColor.rgb, 0.0, 1.0);
+            originalColor.rgb = clamp(originalColor.rgb, 0.0, 1.0);
             
-            gl_FragColor = smoothedColor;
+            gl_FragColor = originalColor;
           }
         `;
 
@@ -670,45 +673,21 @@
            1,  1
         ]);
 
+        // 纹理坐标
+        const texCoords = new Float32Array([
+          0, 1,
+          1, 1,
+          0, 0,
+          1, 0
+        ]);
+
         // 创建顶点缓冲区
         this.vertexBuffer = this.gl.createBuffer();
         this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.vertexBuffer);
         this.gl.bufferData(this.gl.ARRAY_BUFFER, positions, this.gl.STATIC_DRAW);
 
-        // 创建纹理坐标缓冲区（先创建默认的，后面会动态更新）
+        // 创建纹理坐标缓冲区
         this.texCoordBuffer = this.gl.createBuffer();
-        this.updateTexCoords(1.0); // 默认1:1比例
-      }
-
-      /**
-       * 更新纹理坐标以适应不同的宽高比
-       */
-      updateTexCoords(aspectRatio) {
-        const canvasAspectRatio = 400 / 300; // Canvas显示比例 4:3
-        
-        let texCoords;
-        if (aspectRatio > canvasAspectRatio) {
-          // 视频更宽，需要裁剪左右
-          const scale = canvasAspectRatio / aspectRatio;
-          const offset = (1 - scale) / 2;
-          texCoords = new Float32Array([
-            offset, 1,
-            1 - offset, 1,
-            offset, 0,
-            1 - offset, 0
-          ]);
-        } else {
-          // 视频更高，需要裁剪上下
-          const scale = aspectRatio / canvasAspectRatio;
-          const offset = (1 - scale) / 2;
-          texCoords = new Float32Array([
-            0, 1 - offset,
-            1, 1 - offset,
-            0, offset,
-            1, offset
-          ]);
-        }
-
         this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.texCoordBuffer);
         this.gl.bufferData(this.gl.ARRAY_BUFFER, texCoords, this.gl.STATIC_DRAW);
       }
@@ -730,34 +709,19 @@
       /**
        * 处理视频帧
        */
-      processFrame(videoElement, enableBeauty = true) {
-        if (!videoElement || videoElement.readyState < 2) {
-          return;
+      processVideoFrame(frame) {
+        const { codedWidth, codedHeight } = frame;
+        
+        // 设置Canvas尺寸
+        if (this.canvas.width !== codedWidth || this.canvas.height !== codedHeight) {
+          this.canvas.width = codedWidth;
+          this.canvas.height = codedHeight;
         }
 
         const gl = this.gl;
         
-        // 获取video的实际视频尺寸
-        const videoWidth = videoElement.videoWidth || 640;
-        const videoHeight = videoElement.videoHeight || 480;
-        const videoAspectRatio = videoWidth / videoHeight;
-        
-        // Canvas固定为400x300显示尺寸
-        const canvasWidth = 400;
-        const canvasHeight = 300;
-        
-        // 设置Canvas内部分辨率
-        if (this.canvas.width !== canvasWidth || this.canvas.height !== canvasHeight) {
-          this.canvas.width = canvasWidth;
-          this.canvas.height = canvasHeight;
-          console.log(`Canvas设置为固定尺寸: ${canvasWidth}x${canvasHeight}`);
-        }
-        
-        // 更新纹理坐标以适应视频比例
-        this.updateTexCoords(videoAspectRatio);
-        
         // 设置WebGL视口
-        gl.viewport(0, 0, canvasWidth, canvasHeight);
+        gl.viewport(0, 0, codedWidth, codedHeight);
         
         // 清除画布
         gl.clearColor(0, 0, 0, 1);
@@ -768,12 +732,7 @@
 
         // 更新纹理数据
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        try {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoElement);
-        } catch (error) {
-          console.error('纹理更新失败:', error);
-          return;
-        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
 
         // 绑定顶点缓冲区
         gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
@@ -789,17 +748,82 @@
         gl.uniform1i(this.locations.texture, 0);
         
         // 根据美颜状态调整参数
-        const smoothness = enableBeauty ? this.parameters.smoothness : 0;
-        const brightness = enableBeauty ? this.parameters.brightness : 0;
-        const contrast = enableBeauty ? this.parameters.contrast : 1.0;
+        const smoothness = this.enabled ? this.parameters.smoothness : 0;
+        const brightness = this.enabled ? this.parameters.brightness : 0;
+        const contrast = this.enabled ? this.parameters.contrast : 1.0;
         
         gl.uniform1f(this.locations.smoothness, smoothness);
         gl.uniform1f(this.locations.brightness, brightness);
         gl.uniform1f(this.locations.contrast, contrast);
-        gl.uniform2f(this.locations.resolution, canvasWidth, canvasHeight);
+        gl.uniform2f(this.locations.resolution, codedWidth, codedHeight);
 
         // 绘制
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        // 创建新的VideoFrame
+        const processedFrame = new VideoFrame(this.canvas, {
+          timestamp: frame.timestamp,
+          duration: frame.duration
+        });
+
+        return processedFrame;
+      }
+
+      /**
+       * 创建处理后的视频轨道
+       */
+      createProcessedTrack(originalTrack) {
+        // 创建MediaStreamTrackProcessor
+        this.processor = new MediaStreamTrackProcessor({ track: originalTrack });
+        
+        // 创建MediaStreamTrackGenerator
+        this.generator = new MediaStreamTrackGenerator({ kind: 'video' });
+
+        // 创建TransformStream
+        this.transformStream = new TransformStream({
+          transform: (frame, controller) => {
+            try {
+              // 处理帧
+              const processedFrame = this.processVideoFrame(frame);
+              
+              // 输出处理后的帧
+              controller.enqueue(processedFrame);
+              
+              // 释放原始帧
+              frame.close();
+            } catch (error) {
+              console.error('处理帧错误:', error);
+              // 出错时直接传递原始帧
+              controller.enqueue(frame);
+            }
+          }
+        });
+
+        // 连接处理管道
+        this.processor.readable
+          .pipeThrough(this.transformStream)
+          .pipeTo(this.generator.writable)
+          .catch(error => {
+            console.error('视频处理管道错误:', error);
+          });
+
+        return this.generator;
+      }
+
+      /**
+       * 启用美颜
+       */
+      enable() {
+        this.enabled = true;
+        console.log('美颜已启用');
+      }
+
+      /**
+       * 禁用美颜
+       */
+      disable() {
+        this.enabled = false;
+        console.log('美颜已禁用');
       }
 
       /**
@@ -807,20 +831,23 @@
        */
       updateParameters(params) {
         Object.assign(this.parameters, params);
-      }
-
-      /**
-       * 获取输出流
-       */
-      getOutputStream(frameRate = 30) {
-        // 每次都创建新的流，确保实时性
-        return this.canvas.captureStream(frameRate);
+        console.log('美颜参数已更新:', this.parameters);
       }
 
       /**
        * 销毁资源
        */
       destroy() {
+        // 停止处理管道
+        if (this.processor) {
+          this.processor.readable.cancel();
+        }
+        
+        if (this.generator) {
+          this.generator.stop();
+        }
+
+        // 清理WebGL资源
         if (this.texture) {
           this.gl.deleteTexture(this.texture);
         }
@@ -833,63 +860,23 @@
         if (this.program) {
           this.gl.deleteProgram(this.program);
         }
+
+        console.log('美颜处理器资源已清理');
       }
     }
 
     // ==================== 美颜处理函数 ====================
     /**
-     * 初始化美颜滤镜
+     * 初始化美颜处理器
      */
-    function initBeautyFilter() {
+    function initBeautyProcessor() {
       try {
-        beautyFilter = new BeautyFilter(beautyCanvas);
-        console.log('美颜滤镜初始化成功');
+        beautyProcessor = new BeautyProcessor();
+        console.log('美颜处理器初始化成功');
         return true;
       } catch (error) {
-        console.error('美颜滤镜初始化失败:', error);
+        console.error('美颜处理器初始化失败:', error);
         return false;
-      }
-    }
-
-    /**
-     * 启动美颜处理（始终运行，根据beautyEnabled决定是否处理）
-     */
-    function startBeautyProcessing() {
-      if (!localStream) {
-        console.error('视频流未就绪');
-        return;
-      }
-      
-      // 确保美颜滤镜已初始化
-      if (!beautyFilter) {
-        if (!initBeautyFilter()) {
-          console.error('美颜滤镜初始化失败');
-          return;
-        }
-      }
-
-      function processFrame() {
-        if (localVideo.readyState >= 2 && beautyFilter) {
-          // 始终使用WebGL渲染，根据beautyEnabled决定是否美颜
-          beautyFilter.processFrame(localVideo, beautyEnabled);
-        }
-        
-        // 持续处理
-        animationId = requestAnimationFrame(processFrame);
-      }
-
-      // 开始处理
-      console.log('启动视频处理循环');
-      processFrame();
-    }
-
-    /**
-     * 停止美颜处理
-     */
-    function stopBeautyProcessing() {
-      if (animationId) {
-        cancelAnimationFrame(animationId);
-        animationId = null;
       }
     }
 
@@ -901,35 +888,48 @@
 
       if (beautyEnabled) {
         // 启用美颜
-        if (!beautyFilter) {
-          // 初始化美颜滤镜
-          if (!initBeautyFilter()) {
-            log('设备不支持WebGL美颜功能');
+        if (!beautyProcessor) {
+          // 初始化美颜处理器
+          if (!initBeautyProcessor()) {
+            log('设备不支持TransformStream美颜功能');
             beautyEnabled = false;
             return;
           }
         }
         
+        beautyProcessor.enable();
         beautyToggle.textContent = '🎨 关闭美颜';
         beautyToggle.classList.add('active');
         beautySettings.disabled = false;
         
-        // 显示Canvas覆盖视频
-        beautyCanvas.style.display = 'block';
-        
-        // 如果在通话中，切换到Canvas流
-        if (peerConnection && canvasStream) {
-          const senders = peerConnection.getSenders();
-          const videoSender = senders.find(sender => 
-            sender.track && sender.track.kind === 'video'
-          );
-          
-          if (videoSender) {
-            const canvasVideoTrack = canvasStream.getVideoTracks()[0];
-            if (canvasVideoTrack) {
-              videoSender.replaceTrack(canvasVideoTrack)
-                .then(() => console.log('已切换到美颜视频流'))
-                .catch(error => console.error('切换美颜视频流失败:', error));
+        // 如果已有本地视频流，创建处理后的轨道
+        if (localStream) {
+          const originalVideoTrack = localStream.getVideoTracks()[0];
+          if (originalVideoTrack) {
+            processedVideoTrack = beautyProcessor.createProcessedTrack(originalVideoTrack);
+            
+            // 创建包含美颜处理后视频轨道的新MediaStream用于本地显示
+            const processedStream = new MediaStream();
+            processedStream.addTrack(processedVideoTrack);
+            // 添加音频轨道（如果有的话）
+            const audioTracks = localStream.getAudioTracks();
+            audioTracks.forEach(track => processedStream.addTrack(track));
+            
+            // 更新本地video元素显示美颜后的效果
+            localVideo.srcObject = processedStream;
+            
+            // 如果在通话中，切换到处理后的视频轨道
+            if (peerConnection) {
+              const senders = peerConnection.getSenders();
+              const videoSender = senders.find(sender => 
+                sender.track && sender.track.kind === 'video'
+              );
+              
+              if (videoSender) {
+                videoSender.replaceTrack(processedVideoTrack)
+                  .then(() => console.log('已切换到美颜视频流'))
+                  .catch(error => console.error('切换美颜视频流失败:', error));
+              }
             }
           }
         }
@@ -937,12 +937,18 @@
         console.log('美颜已启用');
       } else {
         // 关闭美颜
+        if (beautyProcessor) {
+          beautyProcessor.disable();
+        }
+        
         beautyToggle.textContent = '🎨 开启美颜';
         beautyToggle.classList.remove('active');
         beautySettings.disabled = true;
         
-        // 隐藏Canvas，显示原始视频
-        beautyCanvas.style.display = 'none';
+        // 恢复本地video元素显示原始视频流
+        if (localStream) {
+          localVideo.srcObject = localStream;
+        }
         
         // 如果在通话中，切换回原始视频流
         if (peerConnection && localStream) {
@@ -961,6 +967,12 @@
           }
         }
         
+        // 停止处理后的视频轨道
+        if (processedVideoTrack) {
+          processedVideoTrack.stop();
+          processedVideoTrack = null;
+        }
+        
         console.log('美颜已关闭');
       }
     }
@@ -969,7 +981,7 @@
      * 更新美颜参数
      */
     function updateBeautyParameters() {
-      if (!beautyFilter) return;
+      if (!beautyProcessor) return;
 
       const params = {
         smoothness: smoothnessSlider.value / 100,
@@ -977,7 +989,7 @@
         contrast: contrastSlider.value / 100
       };
 
-      beautyFilter.updateParameters(params);
+      beautyProcessor.updateParameters(params);
       console.log('美颜参数已更新:', params);
     }
 
@@ -1126,25 +1138,23 @@
             video: true,  // 启用视频
             audio: true   // 启用音频
           });
-          localVideo.srcObject = localStream;  // 设置视频源用于处理
+          localVideo.srcObject = localStream;  // 先设置原始流
           
-          // 始终显示原始视频，Canvas覆盖其上（初始隐藏）
-          localVideo.style.display = 'block';
-          beautyCanvas.style.display = 'none';
-          
-          // 创建Canvas流
-          if (!canvasStream) {
-            canvasStream = beautyCanvas.captureStream(30);
-            // 添加音频轨道
-            const audioTracks = localStream.getAudioTracks();
-            if (audioTracks.length > 0) {
-              canvasStream.addTrack(audioTracks[0]);
+          // 如果美颜已启用，立即创建美颜处理流
+          if (beautyEnabled && beautyProcessor) {
+            const originalVideoTrack = localStream.getVideoTracks()[0];
+            if (originalVideoTrack) {
+              processedVideoTrack = beautyProcessor.createProcessedTrack(originalVideoTrack);
+              
+              // 创建美颜处理后的流用于本地显示
+              const processedStream = new MediaStream();
+              processedStream.addTrack(processedVideoTrack);
+              const audioTracks = localStream.getAudioTracks();
+              audioTracks.forEach(track => processedStream.addTrack(track));
+              
+              // 更新本地video显示美颜效果
+              localVideo.srcObject = processedStream;
             }
-          }
-          
-          // 开始视频处理循环
-          if (!animationId) {
-            startBeautyProcessing();
           }
           
           log('摄像头已启动');
@@ -1154,10 +1164,24 @@
         createPeerConnection();
         
         // 将本地视频流的所有轨道添加到PeerConnection
-        // 初始使用原始流，美颜时会动态切换
-        localStream.getTracks().forEach(track => {
+        // 如果美颜启用且有处理后的轨道，使用处理后的轨道；否则使用原始轨道
+        const audioTracks = localStream.getAudioTracks();
+        audioTracks.forEach(track => {
           peerConnection.addTrack(track, localStream);
         });
+        
+        const videoTrack = (beautyEnabled && processedVideoTrack) ? 
+          processedVideoTrack : localStream.getVideoTracks()[0];
+        if (videoTrack) {
+          // 如果是处理后的轨道，需要创建新的MediaStream
+          if (beautyEnabled && processedVideoTrack) {
+            const processedStream = new MediaStream([processedVideoTrack]);
+            audioTracks.forEach(track => processedStream.addTrack(track));
+            peerConnection.addTrack(processedVideoTrack, processedStream);
+          } else {
+            peerConnection.addTrack(videoTrack, localStream);
+          }
+        }
 
         // 创建offer（SDP描述符）
         // offer包含了本地的媒体能力、编解码器等信息
@@ -1264,10 +1288,27 @@
         console.log('处理收到的offer:', offer);
         createPeerConnection();
         
-        canvasStream.getTracks().forEach(track => {
-          console.log('添加Canvas轨道:', track.kind);
-          peerConnection.addTrack(track, canvasStream);
-        });
+        // 添加本地媒体流轨道
+        if (localStream) {
+          const audioTracks = localStream.getAudioTracks();
+          audioTracks.forEach(track => {
+            console.log('添加音频轨道:', track.kind);
+            peerConnection.addTrack(track, localStream);
+          });
+          
+          const videoTrack = (beautyEnabled && processedVideoTrack) ? 
+            processedVideoTrack : localStream.getVideoTracks()[0];
+          if (videoTrack) {
+            console.log('添加视频轨道:', videoTrack.kind, beautyEnabled ? '(美颜处理后)' : '(原始)');
+            if (beautyEnabled && processedVideoTrack) {
+              const processedStream = new MediaStream([processedVideoTrack]);
+              audioTracks.forEach(track => processedStream.addTrack(track));
+              peerConnection.addTrack(processedVideoTrack, processedStream);
+            } else {
+              peerConnection.addTrack(videoTrack, localStream);
+            }
+          }
+        }
 
         console.log('设置远程描述');
         await peerConnection.setRemoteDescription(offer);
@@ -1326,21 +1367,19 @@
         localStream = null;
       }
       
-      // 停止美颜处理
-      stopBeautyProcessing();
+      // 清理美颜处理器和处理后的轨道
+      if (processedVideoTrack) {
+        processedVideoTrack.stop();
+        processedVideoTrack = null;
+      }
       
-      // 清理Canvas流
-      if (canvasStream) {
-        canvasStream.getTracks().forEach(track => track.stop());
-        canvasStream = null;
+      if (beautyProcessor) {
+        beautyProcessor.destroy();
+        beautyProcessor = null;
       }
 
       localVideo.srcObject = null;
       remoteVideo.srcObject = null;
-      
-      // 重置显示状态：显示原始视频，隐藏Canvas
-      localVideo.style.display = 'block';
-      beautyCanvas.style.display = 'none';
       
       callState = 'idle';
 
@@ -1392,25 +1431,23 @@
             video: true,
             audio: true
           });
-          localVideo.srcObject = localStream;  // 设置视频源用于处理
+          localVideo.srcObject = localStream;  // 先设置原始流
           
-          // 始终显示原始视频，Canvas覆盖其上（初始隐藏）
-          localVideo.style.display = 'block';
-          beautyCanvas.style.display = 'none';
-          
-          // 创建Canvas流
-          if (!canvasStream) {
-            canvasStream = beautyCanvas.captureStream(30);
-            // 添加音频轨道
-            const audioTracks = localStream.getAudioTracks();
-            if (audioTracks.length > 0) {
-              canvasStream.addTrack(audioTracks[0]);
+          // 如果美颜已启用，立即创建美颜处理流
+          if (beautyEnabled && beautyProcessor) {
+            const originalVideoTrack = localStream.getVideoTracks()[0];
+            if (originalVideoTrack) {
+              processedVideoTrack = beautyProcessor.createProcessedTrack(originalVideoTrack);
+              
+              // 创建美颜处理后的流用于本地显示
+              const processedStream = new MediaStream();
+              processedStream.addTrack(processedVideoTrack);
+              const audioTracks = localStream.getAudioTracks();
+              audioTracks.forEach(track => processedStream.addTrack(track));
+              
+              // 更新本地video显示美颜效果
+              localVideo.srcObject = processedStream;
             }
-          }
-          
-          // 开始视频处理循环
-          if (!animationId) {
-            startBeautyProcessing();
           }
           
           log('摄像头已启动');
@@ -1419,10 +1456,26 @@
         // 创建PeerConnection并添加本地媒体流
         createPeerConnection();
         
-        localStream.getTracks().forEach(track => {
-          console.log('添加本地轨道:', track.kind);
+        // 添加音频轨道
+        const audioTracks = localStream.getAudioTracks();
+        audioTracks.forEach(track => {
+          console.log('添加音频轨道:', track.kind);
           peerConnection.addTrack(track, localStream);
         });
+        
+        // 添加视频轨道（如果美颜启用且有处理后的轨道，使用处理后的轨道）
+        const videoTrack = (beautyEnabled && processedVideoTrack) ? 
+          processedVideoTrack : localStream.getVideoTracks()[0];
+        if (videoTrack) {
+          console.log('添加视频轨道:', videoTrack.kind, beautyEnabled ? '(美颜处理后)' : '(原始)');
+          if (beautyEnabled && processedVideoTrack) {
+            const processedStream = new MediaStream([processedVideoTrack]);
+            audioTracks.forEach(track => processedStream.addTrack(track));
+            peerConnection.addTrack(processedVideoTrack, processedStream);
+          } else {
+            peerConnection.addTrack(videoTrack, localStream);
+          }
+        }
 
         // 设置远程描述（对方的offer）
         console.log('设置远程描述');
