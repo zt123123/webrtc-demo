@@ -840,7 +840,14 @@
       destroy() {
         // 停止处理管道
         if (this.processor) {
-          this.processor.readable.cancel();
+          try {
+            // 检查stream是否已锁定
+            if (!this.processor.readable.locked) {
+              this.processor.readable.cancel();
+            }
+          } catch (error) {
+            console.warn('取消readable stream时出错:', error);
+          }
         }
         
         if (this.generator) {
